@@ -63,7 +63,6 @@ rows.append(dict(incident="焙煎機2号機の温度ずれ→回収", alarm=day,
 # ## 故障 → 予防保全に置き換え
 
 # %%
-SENSOR = ("sensor_mean:", "sensor_max:", "peer:")
 sensor_from = ep[ep.series.str.startswith(SENSOR)].start.min() - pd.Timedelta(days=30)  # センサーのある期間の故障だけを見る
 for f in fh[(fh.event_type == "故障") & (fh.occurred_at >= sensor_from)].sort_values("occurred_at").itertuples():
     eq, found = f.equipment_id, f.occurred_at.normalize()
@@ -143,27 +142,8 @@ print(f"\n防げた金額の合計：センサーの警報すべてで{cost.save
 # - センサーのデータは2026年5月〜10月の6か月分だけなので、数えているのもこの6か月の警報。上の「防げた金額」も同じ6か月の事件
 
 # %%
-sens = ep[ep.series.str.startswith(SENSOR)].copy()
-sens["equipment_id"] = sens.series.str.extract(r"^[a-z_]+:([A-Z]{3}-\d{2})", expand=False)
-sens = sens.dropna(subset=["equipment_id"]).sort_values(["equipment_id", "start"])
 fails = fh[fh.event_type == "故障"].assign(day=lambda x: x.occurred_at.dt.normalize())
-
-alarms = []
-for eq, g in sens.groupby("equipment_id"):
-    cur = None
-    for r in g.itertuples():
-        one_day_max = r.series.startswith("sensor_max:") and r.days == 1
-        if cur and r.start <= cur["end"] + pd.Timedelta(days=3):
-            cur["end"] = max(cur["end"], r.end)
-            cur["max_1day_only"] &= one_day_max
-        else:
-            cur = dict(equipment_id=eq, start=r.start, end=r.end, max_1day_only=one_day_max)
-            alarms.append(cur)
-alarms = pd.DataFrame(alarms)
-alarms["hit"] = [((fails.equipment_id == a.equipment_id) & (fails.day >= a.start) & (fails.day <= a.start + pd.Timedelta(days=30))).any()
-                 for a in alarms.itertuples()]
-alarms["hit_before"] = [((fails.equipment_id == a.equipment_id) & (fails.day > a.start) & (fails.day <= a.start + pd.Timedelta(days=30))).any()
-                        for a in alarms.itertuples()]
+alarms = sensor_alarms(ep, fails)  # まとめ方は共通の準備（sensor_alarms）にある
 
 alarm_load = alarms.groupby("equipment_id").agg(alarms=("hit", "size"), hits=("hit", "sum"), hits_before=("hit_before", "sum")).reset_index()
 alarm_load["false_alarms"] = alarm_load.alarms - alarm_load.hits
@@ -181,16 +161,19 @@ print(alarm_load.rename(columns={"equipment_id": "設備", "alarms": "警報", "
 
 # %% [markdown]
 # ## 要確認だけを点検したときの空振り
-# 一度でも要確認に出た事件のうち、担当者の判定が「本物」でないもの（誤検知、保留、まだ判定していないもの）を空振りと数えます。
+# 一度でも要確認に出た事件のうち、本物でないもの（誤検知、保留、まだ判定していないもの）を空振りと数えます。
+# 本物とするのは、担当者が「本物」と判定した事件と、要確認に出たあとで故障の記録が付いた事件です。
 # 空振り1回のコストは、その事件に出てくる設備の予防保全1回分のうち、いちばん高いものとします。設備が出てこない事件（配送の遅れなど）は、止める設備が無いので0円です。
 
 # %%
 judgments = load_judgments()
 ever = incidents[incidents.first_review.notna()].merge(judgments[["incident_id", "verdict"]], on="incident_id", how="left").fillna({"verdict": "未判定"})
+ever.loc[(ever.verdict == "未判定") & ever.review_end.notna(), "verdict"] = "故障の記録が付いた"
+REAL = ("本物", "故障の記録が付いた")
 mem = load_table("incident_members")
 eq_of = (mem[mem.src == "異常"].assign(eq=lambda x: x.series.str.extract(r"([A-Z]{3}-\d{2})", expand=False)).dropna(subset=["eq"])
          .groupby("incident_id").eq.agg(lambda x: sorted(set(x))))
-ever["check_cost_jpy"] = [0 if v == "本物" else int(max([pm.repair_cost_jpy.get(e, 0) for e in eq_of.get(i, [])], default=0))
+ever["check_cost_jpy"] = [0 if v in REAL else int(max([pm.repair_cost_jpy.get(e, 0) for e in eq_of.get(i, [])], default=0))
                           for i, v in zip(ever.incident_id, ever.verdict)]
 print(ever[["incident_id", "first_review", "review_end", "domains", "verdict", "check_cost_jpy"]].sort_values("first_review").to_string(index=False))
 print("\n" + "、".join(f"{k}{v}件" for k, v in ever.verdict.value_counts().items()))
@@ -202,7 +185,7 @@ print("\n" + "、".join(f"{k}{v}件" for k, v in ever.verdict.value_counts().ite
 # %%
 recall = cost.incident.str.contains("回収")
 summary = pd.DataFrame([
-    dict(mode="要確認だけを点検", saved_jpy=int(cost.saved_review_jpy.sum()), false_checks=int((ever.verdict != "本物").sum()),
+    dict(mode="要確認だけを点検", saved_jpy=int(cost.saved_review_jpy.sum()), false_checks=int((~ever.verdict.isin(REAL)).sum()),
          check_cost_jpy=int(ever.check_cost_jpy.sum()), saved_without_recall_jpy=int(cost[~recall].saved_review_jpy.sum())),
     dict(mode="センサーの警報をすべて点検", saved_jpy=int(cost.saved_jpy.sum()), false_checks=int(alarm_load.false_alarms.sum()),
          check_cost_jpy=int(alarm_load.false_cost_jpy.sum()), saved_without_recall_jpy=int(cost[~recall].saved_jpy.sum())),

@@ -1,4 +1,5 @@
-# 再現テスト：新しいワークスペース contoso_repro を作り、元のワークスペースのノートブック00〜06を写して、最初から順に動かす。
+# 再現テスト：新しいワークスペース contoso_repro を作り、元のワークスペースのノートブック00〜08を写して、最初から順に動かす。
+# 業務アプリは作らない。判定には、リポジトリの判定例（judgments_sample.csv）を新しいレイクハウスのFilesに置いて使う。
 # Fabricのノートブックのセルに貼って実行する（WS・LHは元のワークスペースとレイクハウスのIDに置き換える）
 import requests, json, time, base64
 API = "https://api.fabric.microsoft.com/v1"
@@ -33,21 +34,25 @@ NLH = lhs[0]["id"] if lhs else lro(requests.post(f"{API}/workspaces/{NWS}/lakeho
 print("lakehouse", NLH)
 
 src = requests.get(f"{API}/workspaces/{WS}/notebooks", headers=H).json()["value"]
-src = sorted([n for n in src if n["displayName"][:2] in ("00", "01", "02", "03", "04", "05", "06")], key=lambda n: n["displayName"])
+src = sorted([n for n in src if n["displayName"][:2] in ("00", "01", "02", "03", "04", "05", "06", "07", "08")], key=lambda n: n["displayName"])
 have = {i["displayName"]: i["id"] for i in items if i["type"] == "Notebook"}
 new = {}
 for n in src:
-    if n["displayName"] in have:
-        new[n["displayName"]] = have[n["displayName"]]; continue
     d = lro(requests.post(f"{API}/workspaces/{WS}/notebooks/{n['id']}/getDefinition", headers=H))["definition"]
     for p in d["parts"]:
         if p["path"].startswith("notebook-content"):
             s = base64.b64decode(p["payload"]).decode("utf-8").replace(LH, NLH).replace(WS, NWS)
             p["payload"] = base64.b64encode(s.encode("utf-8")).decode()
     d["parts"] = [p for p in d["parts"] if p["path"] != ".platform"]
-    res = lro(requests.post(f"{API}/workspaces/{NWS}/notebooks", headers=H, json={"displayName": n["displayName"], "definition": d}))
-    new[n["displayName"]] = res["id"]
+    if n["displayName"] in have:  # 前に写したものがあれば、中身を入れ替える
+        new[n["displayName"]] = have[n["displayName"]]
+        lro(requests.post(f"{API}/workspaces/{NWS}/items/{new[n['displayName']]}/updateDefinition", headers=H, json={"definition": d}))
+    else:
+        new[n["displayName"]] = lro(requests.post(f"{API}/workspaces/{NWS}/notebooks", headers=H, json={"displayName": n["displayName"], "definition": d}))["id"]
     print("copied", n["displayName"])
+
+SAMPLE = "https://raw.githubusercontent.com/Subara3/fabric-contoso-incident-triage/main/local_lakehouse/Files/judgments_sample.csv"
+notebookutils.fs.put(f"abfss://{NWS}@onelake.dfs.fabric.microsoft.com/{NLH}/Files/judgments_sample.csv", requests.get(SAMPLE).text, True)
 
 t_all = time.time()
 for name in sorted(new):
@@ -68,6 +73,9 @@ from deltalake import DeltaTable
 opts = {"bearer_token": notebookutils.credentials.getToken("storage"), "use_fabric_endpoint": "true"}
 def rd(t):
     return DeltaTable(f"abfss://{NWS}@onelake.dfs.fabric.microsoft.com/{NLH}/Tables/{t}", storage_options=opts).to_pandas()
-inc, ep, cost = rd("incidents"), rd("episodes"), rd("cost")
-print("episodes", len(ep), "incidents", len(inc), "corroborated", int(inc.corroborated.sum()), "explained", int((inc.corroborated & inc.explained).sum()))
-print(cost.to_string())
+inc, ep, rc, cost, summary, replay = rd("incidents"), rd("episodes"), rd("release_checks"), rd("cost"), rd("cost_summary"), rd("judgment_replay_all")
+print("episodes", len(ep), "+release", len(rc), "| incidents", len(inc), "| 2種類以上", int((inc.n_domains >= 2).sum()),
+      "| 一度でも要確認", int(inc.first_review.notna().sum()), "| 今日の要確認", int(inc.review.sum()))
+print(cost[["incident", "alarm", "review_day", "saved_jpy", "saved_review_jpy"]].to_string())
+print(summary.to_string())
+print(replay.to_string())

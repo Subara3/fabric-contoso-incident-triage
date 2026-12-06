@@ -79,16 +79,20 @@ save_table(scorecard.astype({"発覚": str, "最初に鳴った日": str}).renam
 # %% [markdown]
 # ## 故障6件を、厳しい見方で数える
 # 上の表は「発覚の30日後までに鳴れば拾えた」とする、ゆるい見方です。故障のあとで鳴っても拾えたことになります。
-# センサーのある期間（2026年5月〜10月）の故障記録6件について、もっと厳しく数えます。
+# 故障の記録には2024年からの故障が27件あります。そのうち、センサーのデータがある期間（2026年5月〜10月）に起きた6件について、もっと厳しく数えます。
 #
 # - 早く鳴った：故障の30日前から前日までに、その設備のセンサーの系列が鳴った
 # - 当日：故障の当日に初めて鳴った。知らせにはなるが、予兆はつかめていない
 # - 見逃し：どちらもない
 #
 # 最初に鳴った系列と、その異常が続いた日数も出します。
+# 「初日から」は、その系列に点数が付き始めた最初の日から鳴っていたものです。データが始まる前から異常だったのかもしれないので、「何日早いか」は「少なくとも何日」と読みます。
 
 # %%
 SENSOR = ("sensor_mean:", "sensor_max:", "peer:")
+
+
+first_scored = scores[scores.s.notna()].groupby("series").date.min()
 
 
 def strict_check(ep, items):
@@ -102,12 +106,13 @@ def strict_check(ep, items):
             m = ep.series.str.startswith(target)
         h = ep[m & (ep.start >= f - pd.Timedelta(days=30)) & (ep.start <= f)].sort_values(["start", "days"], ascending=[True, False])
         if h.empty:
-            rows.append(dict(事件=name, 発覚=f.date(), 結果="見逃し", 最初に鳴った日=None, 何日早いか=None, 最初に鳴った系列=None, 続いた日数=None))
+            rows.append(dict(事件=name, 発覚=f.date(), 結果="見逃し", 最初に鳴った日=None, 何日早いか=None, 最初に鳴った系列=None, 続いた日数=None, 初日から=False))
             continue
         a = h.iloc[0]
         lead = (f - a.start).days
         rows.append(dict(事件=name, 発覚=f.date(), 結果="早く鳴った" if lead >= 1 else "当日", 最初に鳴った日=a.start.date(),
-                         何日早いか=lead, 最初に鳴った系列=a.series, 続いた日数=int(a.days)))
+                         何日早いか=lead, 最初に鳴った系列=a.series, 続いた日数=int(a.days),
+                         初日から=bool(a.start <= first_scored.get(a.series, a.start - pd.Timedelta(days=1)))))
     out = pd.DataFrame(rows)
     out["何日早いか"] = out["何日早いか"].astype("Int64")
     out["続いた日数"] = out["続いた日数"].astype("Int64")
@@ -117,7 +122,7 @@ def strict_check(ep, items):
 def save_strict(df, name):
     save_table(df.fillna({"最初に鳴った日": "", "最初に鳴った系列": ""}).astype({"発覚": str, "最初に鳴った日": str}).rename(columns={
         "事件": "incident", "発覚": "found", "結果": "result", "最初に鳴った日": "first_alarm", "何日早いか": "lead_days",
-        "最初に鳴った系列": "series", "続いた日数": "episode_days"}), name)
+        "最初に鳴った系列": "series", "続いた日数": "episode_days", "初日から": "from_first_day"}), name)
 
 
 fh = pd.read_csv(DATA / "02_manufacturing_iot/failure_history.csv", parse_dates=["occurred_at"])
@@ -125,6 +130,7 @@ sensor_from = scores[scores.series.str.startswith("sensor_mean:")].date.min()
 fails = fh[(fh.event_type == "故障") & (fh.occurred_at >= sensor_from)].sort_values("occurred_at")
 FAILS = [(f"{r.equipment_id} {r.failure_mode}", r.occurred_at.normalize(), r.equipment_id) for r in fails.itertuples()]
 failures = strict_check(ep5, FAILS)
+print(f"故障の記録にある故障{(fh.event_type == '故障').sum()}件のうち、センサーに点数が付き始めた{sensor_from.date()}以降の{len(FAILS)}件")
 print(failures.to_string(index=False))
 print("\n" + "、".join(f"{k}{v}件" for k, v in failures.結果.value_counts().reindex(["早く鳴った", "当日", "見逃し"], fill_value=0).items()))
 save_strict(failures, "scorecard_failures")

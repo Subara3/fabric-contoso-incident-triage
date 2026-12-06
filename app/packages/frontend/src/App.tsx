@@ -147,7 +147,7 @@ function App() {
         <div className="flex gap-1">
           {(
             [
-              ['unexplained', '要確認（裏付けあり・記録で説明できない）'],
+              ['unexplained', '要確認（裏付けあり・記録で説明がつかない）'],
               ['corroborated', '裏付けあり'],
               ['all', 'すべて'],
             ] as [Filter, string][]
@@ -172,7 +172,7 @@ function App() {
         <thead>
           <tr className="border-b text-left text-slate-500">
             <th className="py-2">期間</th>
-            <th>部門</th>
+            <th>証拠</th>
             <th>中身（異常の系列）</th>
             <th>会社の記録</th>
             <th>判定</th>
@@ -194,7 +194,7 @@ function App() {
                 </td>
                 <td className="whitespace-nowrap">
                   {i.domains}
-                  {yes(i.corroborated) && <span className="ml-1 rounded bg-blue-100 px-1 text-blue-700">{i.n_domains}部門</span>}
+                  {yes(i.corroborated) && <span className="ml-1 rounded bg-blue-100 px-1 text-blue-700">証拠{i.n_domains}種類</span>}
                 </td>
                 <td className="max-w-md truncate" title={i.anomalies}>
                   {i.anomalies}

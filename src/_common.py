@@ -144,7 +144,39 @@ def thresholds_from(judgments, members):
     j = members[members.src == "異常"].merge(judgments[["incident_id", "verdict", "judged_at"]], on="incident_id")
     if j.empty:
         return NO_THRESHOLDS.copy()
-    real = set(j[j.verdict == "本物"].series)
+    # 本物と判定された事件と、故障の記録が付いた事件に出てくる系列は、閾値を上げない
+    with_failure = set(members[members.domain == "故障記録"].incident_id)
+    real = set(j[j.verdict == "本物"].series) | set(members[(members.src == "異常") & members.incident_id.isin(with_failure)].series)
     false_ = j[(j.verdict == "誤検知") & ~j.series.isin(real)]
     out = false_.groupby("series").judged_at.min().dt.normalize().rename("from_date").reset_index()
     return out.assign(threshold=8.0, reason="誤検知の判定")[["series", "threshold", "from_date", "reason"]]
+
+
+SENSOR = ("sensor_mean:", "sensor_max:", "peer:")
+
+
+def sensor_alarms(ep, fails):
+    """設備ごとに、センサーの系列の異常の区間をまとめて警報にする（3日以内の隙間はひとつの警報）。
+    fails：故障の記録（equipment_id、day）。当たり＝警報が始まった日から30日以内（当日を含む）にその設備の故障がある"""
+    sens = ep[ep.series.str.startswith(SENSOR)].copy()
+    sens["equipment_id"] = sens.series.str.extract(r"^[a-z_]+:([A-Z]{3}-\d{2})", expand=False)
+    sens = sens.dropna(subset=["equipment_id"]).sort_values(["equipment_id", "start"])
+    alarms = []
+    for eq, g in sens.groupby("equipment_id"):
+        cur = None
+        for r in g.itertuples():
+            one_day_max = r.series.startswith("sensor_max:") and r.days == 1
+            if cur and r.start <= cur["end"] + pd.Timedelta(days=3):
+                cur["end"] = max(cur["end"], r.end)
+                cur["max_1day_only"] &= one_day_max
+                cur["series"].add(r.series)
+            else:
+                cur = dict(equipment_id=eq, start=r.start, end=r.end, max_1day_only=one_day_max, series={r.series})
+                alarms.append(cur)
+    alarms = pd.DataFrame(alarms, columns=["equipment_id", "start", "end", "max_1day_only", "series"])
+    within = lambda a, lo: ((fails.equipment_id == a.equipment_id) & (fails.day >= a.start + pd.Timedelta(days=lo))
+                            & (fails.day <= a.start + pd.Timedelta(days=30))).any()
+    alarms["hit"] = [within(a, 0) for a in alarms.itertuples()]
+    alarms["hit_before"] = [within(a, 1) for a in alarms.itertuples()]  # 故障の前日までに始まった警報
+    return alarms.sort_values(["start", "equipment_id"]).reset_index(drop=True)
+
