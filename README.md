@@ -13,7 +13,7 @@
 | 04_答え合わせ | 手で見つけた6件と照らし合わせ、閾値ごとの成績を出す | `scorecard` |
 | 05_事件にまとめる | 時期とIDで異常と記録をつなぐ | `incidents`、`incident_members` |
 | 06_金額にする | 何日早く気づき、いくら防げたかを出す | `cost` |
-| 07_判定を検知に返す | 業務アプリで付けた判定から、系列ごとの閾値を作る | `series_thresholds` |
+| 07_判定を検知に返す | 業務アプリで付けた判定から、系列ごとの閾値を作る（毎朝のパイプラインで01の次に動き、02がこの閾値を使う） | `series_thresholds` |
 
 `kql/`には、Eventhouseでセンサーを見るためのKQLがあります。
 
@@ -38,18 +38,26 @@
 1. ワークスペースにレイクハウスを作る
 2. `notebooks/`の.ipynbをワークスペースにインポートする
 3. 各ノートブックで、言語をPythonにし、作ったレイクハウスを付ける
-4. 00から順に実行する
+4. 00から順に実行する（07は、判定がまだ無ければ何もしない）
+5. パイプラインを作り、01 → 07 → 02 → 03 → 05 → 06 の順につないで、毎朝動かす
 
-コマンドで一気に入れる場合（Fabric CLI `fab`）：`tools/build_fabric_items.py`が、ノートブックにPythonノートブックの印と既定のレイクハウスを付けた取り込み用のフォルダと、パイプラインのひな形、毎朝6時のスケジュールを作ります。
+コマンドで一気に入れる場合（Fabric CLI `fab`）：`tools/build_fabric_items.py`が、ノートブックにPythonノートブックの印と既定のレイクハウスを付けた取り込み用のフォルダと、パイプラインのひな形（01 → 07 → 02 → 03 → 05 → 06）、毎朝6時のスケジュールを作ります。
+
+`tools/inject_test.py`は、人工の異常を埋め込んで拾える割合を測る試験です（記事3章）。
+
+`tools/repro_in_new_workspace.py`は、新しいワークスペースを作ってノートブック00〜06を写し、最初から動かして数字を確かめる再現テストです（Fabricのノートブックのセルに貼って動かします）。
 
 ## 手元で動かす
 
 ```
 python tools/build_ipynb.py              # src/からnotebooks/を作る
-python -P tools/run_local.py [ZIPのパス]  # local_lakehouse/を使って00〜06を順に実行
+python -P tools/run_local.py [ZIPのパス]  # local_lakehouse/を使って00〜07を順に実行
+python -P tools/run_local.py "" 07 02 03 05 06  # 判定を返したあとの朝を再現する
 ```
 
 必要なもの：Python 3.10以上、pandas、numpy、scipy、pyarrow
+
+手元では、判定のテーブルの代わりに`local_lakehouse/Files/judgments_sample.csv`を使います。中身は、記事で要確認の9件を調べて付けた判定（本物4、誤検知4、保留1）です。
 
 ## データの出典
 

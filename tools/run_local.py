@@ -22,8 +22,6 @@ only = sys.argv[2:]  # 番号を渡すとそれだけ動かす（例 04 05）
 for f in sorted((HERE / "src").glob("[0-9]*.py")):
     if only and f.name[:2] not in only:
         continue
-    if f.name.startswith("07") and not (base / "Files" / "judgments_sample.csv").exists():
-        exec(compile((HERE / "tools" / "make_sample_judgments.py").read_text(encoding="utf-8"), "make_sample_judgments.py", "exec"), {"__name__": "__main__", "__file__": str(HERE / "tools" / "make_sample_judgments.py")})
     print(f"\n==================== {f.stem} ====================", flush=True)
     t = time.time()
     exec(compile(common + "\n" + f.read_text(encoding="utf-8"), str(f), "exec"), {"__name__": "__main__"})

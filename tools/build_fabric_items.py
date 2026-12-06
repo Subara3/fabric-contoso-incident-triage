@@ -16,7 +16,7 @@ import sys
 import uuid
 from pathlib import Path
 
-PIPELINE_ORDER = ["01", "02", "03", "05", "06"]
+PIPELINE_ORDER = ["01", "07", "02", "03", "05", "06"]  # 07で前日までの判定から閾値を作り、02がそれを使う
 
 
 def patch_notebook(nb, workspace_id, lakehouse_id, lakehouse_name, kernel):
