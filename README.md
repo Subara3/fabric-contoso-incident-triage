@@ -44,7 +44,9 @@
 
 コマンドで一気に入れる場合（Fabric CLI `fab`）：`tools/build_fabric_items.py`が、ノートブックにPythonノートブックの印と既定のレイクハウスを付けた取り込み用のフォルダと、パイプラインのひな形（01 → 07 → 02 → 03 → 05 → 06）、毎朝6時のスケジュールを作ります。
 
-`tools/inject_test.py`は、人工の異常を埋め込んで拾える割合を測る試験です（記事3章）。
+`tools/inject_test.py`は、人工の異常を埋め込んで拾える割合を測る試験です（記事6章）。
+
+`tools/make_figures.py`は、記事の図2枚（包装機1号機のシール温度、焙煎機2号機と1号機の温度）を作ります（`python tools/make_figures.py 出力先のフォルダ`）。
 
 `tools/repro_in_new_workspace.py`は、新しいワークスペースを作ってノートブック00〜08を写し、最初から動かして数字を確かめる再現テストです（Fabricのノートブックのセルに貼って動かします）。業務アプリは含みません。判定には`judgments_sample.csv`を使います。
 
