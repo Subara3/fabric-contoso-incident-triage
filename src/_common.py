@@ -21,7 +21,7 @@ if not ON_FABRIC:
 BASE = Path("/lakehouse/default") if ON_FABRIC else Path(os.environ.get("HANDSON_BASE", "local_lakehouse"))
 FILES, TABLES = BASE / "Files", BASE / "Tables"
 DATA = FILES / "raw" / "contoso-coffee-dummy-data" / "data"
-DATE_COLS = ("date", "start", "end")
+DATE_COLS = ("date", "start", "end", "from_date", "first_review", "review_end")
 pd.set_option("display.width", 250)
 pd.set_option("display.max_colwidth", 80)
 
@@ -45,7 +45,12 @@ def save_table(df, name):
         if pd.api.types.is_datetime64_any_dtype(df[c]):
             df[c] = df[c].dt.date
     if ON_FABRIC:
+        import pyarrow as pa
         from deltalake import write_deltalake
+        df = pa.Table.from_pandas(df, preserve_index=False)
+        # 行が無い表や、空の値しか無い列は型が決まらないので、日付か文字に決める
+        df = df.cast(pa.schema([pa.field(f.name, pa.date32() if f.name in DATE_COLS else pa.string()) if pa.types.is_null(f.type) else f
+                                for f in df.schema]))
         try:
             write_deltalake(str(TABLES / name), df, mode="overwrite", schema_mode="overwrite")
         except Exception as e:  # マウント経由で書けないときは、OneLakeのパスで書く
@@ -85,11 +90,22 @@ def table_exists(name):
     return (TABLES / name).exists() if ON_FABRIC else (TABLES / f"{name}.parquet").exists()
 
 
+WARMUP_DAYS, WARMUP_TH = 28, 8
+
+
 def make_episodes(scores, th, per_series=None):
-    """日ごとの点数から、点数がth以上の日を「異常の区間」にまとめる（3日以内の隙間はつなぐ）。
-    per_seriesに{系列名: 閾値}を渡すと、その系列だけ閾値を変える"""
-    limit = scores.series.map(per_series or {}).fillna(th)
-    hit = scores[scores.s >= limit].sort_values(["series", "date"])
+    """日ごとの点数から、点数が閾値以上の日を「異常の区間」にまとめる（3日以内の隙間はつなぐ）。
+    - 点数が付き始めてからWARMUP_DAYS日のあいだは、閾値をWARMUP_TH以上にする。物差しを作る過去の値がまだ少なく、弱い変化でも点数が出やすいため
+    - per_seriesに（series, threshold, from_date）の表を渡すと、その系列はfrom_date以降だけ閾値を変える"""
+    sc = scores[scores.s.notna()].sort_values(["series", "date"])
+    n = sc.groupby("series").cumcount()  # 点数が付き始めてから何日目か（0から）
+    limit = np.where(n.values >= WARMUP_DAYS, float(th), float(max(th, WARMUP_TH)))
+    if per_series is not None and len(per_series):
+        ps = per_series[["series", "threshold", "from_date"]].drop_duplicates("series")
+        j = sc[["series", "date"]].merge(ps.assign(from_date=pd.to_datetime(ps.from_date)), on="series", how="left")
+        raised = (j.date >= j.from_date).values
+        limit = np.where(raised, np.maximum(limit, j.threshold.fillna(0).values), limit)
+    hit = sc[sc.s.values >= limit]
     if hit.empty:
         return pd.DataFrame(columns=["domain", "series", "keys", "start", "end", "peak", "kind", "dir", "days"])
     new = (hit.series != hit.series.shift()) | (hit.date.diff().dt.days > 3)
@@ -100,3 +116,35 @@ def make_episodes(scores, th, per_series=None):
     ep["peak"] = ep.peak.round(1)
     ep["dir"] = np.where(ep.dir > 0, "上", "下")
     return ep.sort_values("start").reset_index(drop=True)
+
+
+NO_THRESHOLDS = pd.DataFrame({"series": pd.Series(dtype=str), "threshold": pd.Series(dtype=float),
+                              "from_date": pd.Series(dtype="datetime64[ns]"), "reason": pd.Series(dtype=str)})
+
+
+def load_judgments():
+    """業務アプリの判定を読む。同じ事件は最後の判定を使う"""
+    if table_exists("judgments"):
+        j = load_table("judgments")
+    elif (FILES / "judgments_sample.csv").exists():  # 手元で試すとき：動作確認用の判定例
+        j = pd.read_csv(FILES / "judgments_sample.csv")
+        print("judgmentsのショートカットが無いので、判定例（Files/judgments_sample.csv）を使います")
+    else:  # まだ誰も判定していない
+        j = pd.DataFrame({"incident_id": pd.Series(dtype=str), "verdict": pd.Series(dtype=str), "judged_at": pd.Series(dtype="datetime64[ns]")})
+    j.columns = [c.lower() for c in j.columns]  # SQL databaseから来ると列名の大小が変わることがある
+    # 業務アプリは英数字で保存する（GraphQLの決まり）。ここで日本語にそろえる
+    j["verdict"] = j.verdict.replace({"real": "本物", "false_positive": "誤検知", "hold": "保留"})
+    j["judged_at"] = pd.to_datetime(j.judged_at, utc=True).dt.tz_convert("Asia/Tokyo").dt.tz_localize(None)
+    return j.sort_values("judged_at").groupby("incident_id").tail(1)
+
+
+def thresholds_from(judgments, members):
+    """判定（incident_id, verdict, judged_at）と事件の中身から、系列ごとの閾値と、効き始める日を作る。
+    「誤検知」の事件に含まれ、「本物」の事件には一度も出てこない系列だけ、判定した日から閾値を8にする"""
+    j = members[members.src == "異常"].merge(judgments[["incident_id", "verdict", "judged_at"]], on="incident_id")
+    if j.empty:
+        return NO_THRESHOLDS.copy()
+    real = set(j[j.verdict == "本物"].series)
+    false_ = j[(j.verdict == "誤検知") & ~j.series.isin(real)]
+    out = false_.groupby("series").judged_at.min().dt.normalize().rename("from_date").reset_index()
+    return out.assign(threshold=8.0, reason="誤検知の判定")[["series", "threshold", "from_date", "reason"]]

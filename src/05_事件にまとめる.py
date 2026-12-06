@@ -6,9 +6,18 @@
 # 1. 時期が近い：区間が前後10日以内で重なる（値上げは告知が先に出るので45日、閉店は退職の申し出が先に出るので60日）。販促だけは向きを見て、販促の始まりから終わりの10日後までに始まった異常にだけつなぐ（販促より前に始まった異常の理由にはならないため）
 # 2. IDかテーマでつながる：同じ設備・商品・店舗・端末。または、その設備で作った商品、アプリと「注文・決済」の問い合わせ、のように業務でつながるもの
 #
-# 会社が記録している出来事（価格改定・アプリのリリース・故障・開店と閉店・販促）も一緒につなぎます。記録に結びつけば、異常の理由の手がかりになります。
-# 記録に結びついた事件を「説明のつく事件」とします。ブラックフライデーのあとの配送の遅れのように、理由が会社の予定表に書いてあるものです。
-# つながった部門が2つ以上ある事件を「裏付けあり」とします。1つの部門のデータだけで鳴ったものより、本物である見込みが高いからです。
+# 会社が記録している出来事（価格改定・アプリのリリース・故障・開店と閉店・販促）も一緒につなぎます。
+#
+# 事件を3つに分けます。
+# - 裏付けあり：異常が2種類以上の証拠で出ている。証拠の種類は部門で数える。製造だけは、センサーの種類（温度、振動、電流など）で数える。振動と電流が同じ設備で一緒に動いたのなら、1種類だけが動いたときより本物である見込みが高い。会社の記録は証拠に数えない
+# - 説明のつく事件：販促・価格改定・開店と閉店・故障の記録に結びついた事件。理由が会社の予定表に書いてあるか、故障としてすでに分かっているもの
+# - 要確認：裏付けがあり、説明のつかない事件。担当者が見るのはこれだけ
+#
+# アプリのリリースは扱いを変えます。リリースの直後に決済が落ちたのなら、リリースは「説明」ではなく「疑う理由」です。
+# リリースから14日以内に始まった異常は、1つの部門だけでも要確認に入れます。
+#
+# 最後に、過去の毎朝を1日ずつ再生します。その日の朝までに分かっていたことだけで事件をまとめ直し、どの事件がいつ要確認に出て、いつ外れたかを記録します。
+# 故障の記録は故障が起きた日に初めて分かるので、故障の前の朝には「説明」に使えません。
 
 # %%
 ep = pd.concat([load_table("episodes"), load_table("release_checks")], ignore_index=True).fillna({"keys": ""})
@@ -92,6 +101,9 @@ def near(a, b):
     if (a.domain == "販促") != (b.domain == "販促"):  # 片方だけが販促のとき：販促が先、相手が後
         promo, other = (a, b) if a.domain == "販促" else (b, a)
         return promo.start <= other.start <= promo.end + pd.Timedelta(days=10)
+    if (a.domain == "リリース") != (b.domain == "リリース"):  # 片方だけがリリースのとき：リリースが先、相手は14日以内
+        rel, other = (a, b) if a.domain == "リリース" else (b, a)
+        return rel.start <= other.start <= rel.start + pd.Timedelta(days=14)
     pa, pb = pd.Timedelta(days=PAD.get(a.domain, 10)), pd.Timedelta(days=PAD.get(b.domain, 10))
     return a.start - pa <= b.end and b.start - pb <= a.end
 
@@ -101,56 +113,140 @@ allx["tags"] = allx.apply(tags, axis=1)
 # %% [markdown]
 # ## つなぐ
 # 「AとBがつながり、BとCがつながれば、A・B・Cはひとつの事件」とまとめます（Union-Findという、グループをまとめていく手順です）。
+# つながりの組は先に全部出しておき、あとで「その日までに分かっていたもの」だけを使ってまとめ直せるようにします。
 
 # %%
 import hashlib
 
+EXPLAINS = ("価格", "販促", "店舗", "故障記録")  # 異常の理由になる記録
+PLANNED = ("価格", "販促", "店舗")  # 会社が前もって決めている予定。当日より前から分かっている
+allx = allx.reset_index(drop=True)
 n = len(allx)
-par = list(range(n))
-
-
-def find(i):
-    while par[i] != i:
-        par[i] = par[par[i]]
-        i = par[i]
-    return i
-
-
 rows = list(allx.itertuples())
 order = sorted(range(n), key=lambda i: rows[i].start)
+edges = []
 for k, i in enumerate(order):
     for j in order[k + 1:]:
         if rows[j].start > rows[i].end + pd.Timedelta(days=130):
             break
         if near(rows[i], rows[j]) and linked(rows[i].tags, rows[j].tags):
-            par[find(i)] = find(j)
-allx["group"] = [find(i) for i in range(n)]
+            edges.append((i, j))
+is_anom = [r.src == "異常" for r in rows]
+# いつ分かるか：異常と、故障・リリースの記録は始まった日。予定は最初から
+known = [pd.Timestamp("2000-01-01") if r.domain in PLANNED else r.start for r in rows]
 
+
+def group_of(active):
+    """activeな行だけを使ってつなぎ、行ごとのグループ番号を返す"""
+    par = list(range(n))
+
+    def find(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+
+    for i, j in edges:
+        if active[i] and active[j]:
+            par[find(i)] = find(j)
+    return [find(i) if active[i] else -1 for i in range(n)]
+
+
+METRIC = {"temperature_c": "温度", "vibration_mm_s": "振動", "current_a": "電流", "pressure_kpa": "圧力", "speed_rpm": "回転数"}
+
+
+def evidence(r):
+    """証拠の種類。部門で数える。製造だけはセンサーの種類まで分ける"""
+    if r.domain == "製造":
+        m = r.series.split(":")[-1]
+        return "製造:" + METRIC.get(m, m)
+    return r.domain
+
+
+def state_of(idx):
+    """グループに入っている行の番号から、裏付け・説明・リリース直後かどうかを出す"""
+    doms = {evidence(rows[i]) for i in idx if is_anom[i]}
+    recs = {rows[i].domain for i in idx if not is_anom[i]}
+    explained = bool(recs & set(EXPLAINS))
+    after_release = "リリース" in recs
+    by_dom = {}
+    for e in sorted(doms):
+        d, _, m = e.partition(":")
+        by_dom.setdefault(d, []).append(m)
+    label = "・".join(d + (f"（{'・'.join(m)}）" if m != [""] else "") for d, m in by_dom.items())
+    return dict(n_domains=len(doms), domains=label, explained=explained, after_release=after_release,
+                review=bool(doms) and (len(doms) >= 2 or after_release) and not explained)
+
+
+def members_of(grp):
+    out = {}
+    for i, g in enumerate(grp):
+        if g >= 0:
+            out.setdefault(g, []).append(i)
+    return out
+
+
+# %% [markdown]
+# ## 毎朝を再生する
+# 何かが新しく分かった日ごとに、その日までに分かっていた行だけで事件をまとめ直します。
+# 異常の行ごとに、初めて要確認の事件に入った日と、そこから外れた日を覚えておきます。
+
+# %%
+first_review, review_end = [pd.NaT] * n, [pd.NaT] * n
+for d in sorted(set(known)):
+    grp = group_of([k <= d for k in known])
+    for idx in members_of(grp).values():
+        rv = state_of(idx)["review"]
+        for i in idx:
+            if not is_anom[i]:
+                continue
+            if rv and pd.isna(first_review[i]):
+                first_review[i] = d
+            if rv:
+                review_end[i] = pd.NaT  # また要確認に戻った
+            elif pd.notna(first_review[i]) and pd.isna(review_end[i]):
+                review_end[i] = d
+
+# %% [markdown]
+# ## 事件の一覧
+# すべての行を使ってまとめたものが、今日の事件の一覧です。
+
+# %%
 out, members = [], []
-for _, g in allx.groupby("group"):
+for idx in members_of(group_of([True] * n)).values():
+    g = allx.loc[idx]
     an = g[g.src == "異常"]
     if an.empty:
         continue  # 記録だけで、異常を伴わないものは出さない
     # 事件の番号は、始まりの日と最初の異常の系列名から作る（作り直しても同じ事件には同じ番号が付き、判定が引き継がれる）
     head = an.sort_values(["start", "series"]).series.iloc[0]
     iid = f"INC-{g.start.min():%Y%m%d}-{hashlib.md5(head.encode()).hexdigest()[:6]}"
+    s = state_of(idx)
+    fr = pd.Series([first_review[i] for i in idx if is_anom[i]]).min()
+    re_ = pd.Series([review_end[i] for i in idx if is_anom[i]]).max()
     out.append(dict(incident_id=iid, start=g.start.min(), end=g.end.max(), n_anomalies=len(an),
-                    n_domains=g.domain.nunique(), domains="・".join(sorted(set(g.domain))),
+                    n_domains=s["n_domains"], domains=s["domains"],  # n_domainsは証拠の種類の数
                     records=" | ".join(g[g.src == "記録"].series.head(3)),
                     anomalies=" | ".join(an.sort_values("peak", ascending=False).series.drop_duplicates().head(5)),
-                    peak=an.peak.max()))
+                    peak=an.peak.max(),
+                    # 業務アプリは「corroborated かつ explained でない」ものを要確認として出す
+                    corroborated=s["n_domains"] >= 2 or s["after_release"], explained=s["explained"],
+                    after_release=s["after_release"], review=s["review"],
+                    first_review=fr, review_end=pd.NaT if s["review"] else re_))
     members.append(g[["domain", "series", "keys", "start", "end", "peak", "src"]].assign(incident_id=iid))
 incidents = pd.DataFrame(out)
-incidents["corroborated"] = incidents.n_domains >= 2
-incidents["explained"] = incidents.records != ""  # 会社の記録に結びついた（説明のつく）事件
 incidents = incidents.sort_values(["corroborated", "n_domains", "peak"], ascending=False).reset_index(drop=True)
 save_table(incidents, "incidents")
 save_table(pd.concat(members, ignore_index=True), "incident_members")
 
 # %% [markdown]
 # ## ここまでで見えるもの
-# 裏付けのある事件が上に並びます。焙煎機2号機の件では、センサー（製造）・規格外ロット（品質）・ロット番号つきの苦情（問い合わせ）・故障記録が、ひとつの事件にまとまります。
+# 一度でも要確認に出た事件を、出た日の順に並べます。「外れた日」が入っているものは、あとで会社の記録に結びついた事件です。
+# 焙煎機2号機の件は、故障の記録が付く前の朝に、製造と品質の2部門で要確認に出ています。グラインダーとチラーは、同じ設備の2種類のセンサーで出ています。
 
 # %%
-print(f"事件{len(incidents)}件（2部門以上で裏付けあり{incidents.corroborated.sum()}件、そのうち会社の記録で説明のつくもの{(incidents.corroborated & incidents.explained).sum()}件）")
-print(incidents[incidents.corroborated][["start", "end", "domains", "records", "anomalies"]].to_string(index=False))
+multi = incidents.n_domains >= 2
+print(f"事件{len(incidents)}件（証拠が2種類以上{multi.sum()}件、そのうち説明のつくもの{(multi & incidents.explained).sum()}件、今日の要確認{incidents.review.sum()}件）")
+ever = incidents[incidents.first_review.notna()].sort_values("first_review")
+print(f"一度でも要確認に出た事件{len(ever)}件")
+print(ever[["incident_id", "first_review", "review_end", "domains", "records", "anomalies"]].to_string(index=False))

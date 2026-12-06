@@ -56,15 +56,21 @@ save_table(scores, "scores_daily")
 # %% [markdown]
 # ## 点数が5以上の日を「異常の区間」にする
 # 点数は毎日つきます。閾値（ここでは5）を超えた日を拾い、3日以内の隙間はつないで1つの区間にします。
+#
+# 点数が付き始めてから28日のあいだだけは、閾値を8にします。物差しを作る過去の値がまだ少ない時期で、弱い変化でも点数が出やすいためです。
+# 閾値5のままだと、点数が付いた最初の日に始まる区間が、ふだんの50倍ほどの割合で出ました。
 # 閾値をいくつにするかは、04で答え合わせをしながら確かめます。点数は保存してあるので、閾値を変えても点数の計算をやり直す必要はありません。
 
 # %%
 TH = 5
-# 07で「誤検知」の判定から系列ごとの閾値を作っていれば、それを使う（初回は無いので全系列5）
-per_series = load_table("series_thresholds").set_index("series").threshold.to_dict() if table_exists("series_thresholds") else {}
+# 07で「誤検知」の判定から系列ごとの閾値を作っていれば、それを使う（初回は無いので全系列5）。閾値が変わるのは、判定した日より後の日だけ
+per_series = load_table("series_thresholds") if table_exists("series_thresholds") else None
 episodes = make_episodes(scores, TH, per_series)
 save_table(episodes, "episodes")
-print(f"閾値{TH}（系列ごとに変えたもの{len(per_series)}件）：異常の区間{len(episodes)}件")
+sc_ = scores[scores.s.notna()].sort_values(["series", "date"])
+quiet = int(((sc_.s >= TH) & (sc_.s < WARMUP_TH) & (sc_.groupby("series").cumcount() < WARMUP_DAYS)).sum())
+print(f"閾値{TH}（判定で変えた系列{0 if per_series is None else len(per_series)}件）：異常の区間{len(episodes)}件")
+print(f"点数が付き始めて{WARMUP_DAYS}日のあいだで、点数が{TH}以上{WARMUP_TH}未満だったために鳴らさなかった日：{quiet}日")
 print(episodes.groupby("domain").size().rename("区間の数").to_string())
 
 # %% [markdown]
