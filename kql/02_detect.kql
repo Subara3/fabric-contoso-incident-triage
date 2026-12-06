@@ -1,0 +1,65 @@
+// ============================================================
+// 02過去だけを見る検知（ノートブック02の物差しをKQLで書いたもの）
+//   spike : その日の値が、直前28稼働日の中央値から、ふだんの揺れ（MAD）の何倍離れたか
+//   drift : 直近7稼働日の平均が、8〜35稼働日前の中央値から、どれだけずれたか
+// どちらも、その日より前の値だけで物差しを作る
+// ============================================================
+
+.create-or-alter function with (docstring = "配列の中央値")
+MedianOf(a: dynamic) {
+    let s = array_sort_asc(a);
+    let n = array_length(s);
+    iff(n == 0, real(null),
+        iff(n % 2 == 1, todouble(s[n / 2]), (todouble(s[n / 2 - 1]) + todouble(s[n / 2])) / 2.0))
+}
+
+.create-or-alter function with (docstring = "配列の各値と中央値との差の絶対値の中央値 × 1.4826")
+MadOf(a: dynamic) {
+    let c = MedianOf(a);
+    let dev = series_abs(series_subtract(a, repeat(c, array_length(a))));
+    1.4826 * MedianOf(dev)
+}
+
+.create-or-alter function with (docstring = "センサーの日次の点数（過去だけを見る）")
+SensorScores() {
+    // 稼働日に通し番号をふる（工場が止まる週末を飛ばして、稼働日の数で窓を取るため）
+    let D = SensorDaily()
+        | mv-expand kind = array pair = pack_array(pack_array("v_mean", v_mean), pack_array("v_max", v_max))
+        | project equipment_id, metric, stat = tostring(pair[0]), day, v = todouble(pair[1])
+        | sort by equipment_id asc, metric asc, stat asc, day asc
+        | extend idx = row_number(1, prev(equipment_id) != equipment_id or prev(metric) != metric or prev(stat) != stat);
+    D
+    | join kind = inner (D | project equipment_id, metric, stat, pidx = idx, pv = v) on equipment_id, metric, stat
+    | where pidx between ((idx - 90) .. idx)
+    | summarize
+        p28  = make_list_if(pv, pidx between ((idx - 28) .. (idx - 1))),
+        p8_35 = make_list_if(pv, pidx between ((idx - 35) .. (idx - 8))),
+        m7   = avgif(pv, pidx between ((idx - 6) .. idx)),
+        n7   = countif(pidx between ((idx - 6) .. idx)),
+        sd90 = stdevif(pv, pidx < idx)
+        by equipment_id, metric, stat, day, idx, v
+    | where array_length(p28) >= 21
+    | extend base = MedianOf(p28), mad = MadOf(p28)
+    | extend floor_ = max_of(abs(base) * 0.003, coalesce(sd90, 0.0) * 0.5, 1e-6)
+    | extend spike = (v - base) / max_of(mad, floor_)
+    | extend base_d = MedianOf(p8_35), mad_d = MadOf(p8_35)
+    | extend drift = iff(array_length(p8_35) >= 21 and n7 >= 5,
+                         (m7 - base_d) / (max_of(mad_d, floor_) / sqrt(7.0)) / 3.0, real(null))
+    | extend score = max_of(abs(spike), abs(coalesce(drift, 0.0)))
+    | project equipment_id, metric, stat, day, v, base, spike, drift, score
+}
+
+// 確かめ1：点数が5以上になった最初の日（設備×指標）
+// 手元の計算（tools/kql_emulate.py）ではRST-02の温度が2026-07-08、GRD-01の振動が06-04、CHL-01の温度が07-25
+// PKG-01の温度は鳴らない（9月のシール温度の低下は、点数が5に届かない）
+SensorScores()
+| where score >= 5
+| summarize first_alarm = min(day), days = dcount(day) by equipment_id, metric
+| order by first_alarm asc
+
+// 確かめ2：焙煎機2号機の温度。7/8から点数が5を超える（温度そのものは正常範囲の内側）
+SensorScores()
+| where equipment_id == "RST-02" and metric == "temperature_c" and day between (datetime(2026-06-15) .. datetime(2026-07-25))
+| project day, stat, v = round(v, 2), base = round(base, 2), score = round(score, 1)
+| evaluate pivot(stat, take_any(score))
+| order by day asc

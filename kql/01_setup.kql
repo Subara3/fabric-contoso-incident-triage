@@ -1,0 +1,62 @@
+// ============================================================
+// 01 Eventhouseの準備（KQLデータベースで1つずつ実行する）
+// ============================================================
+
+// センサーの生データを入れるテーブル。
+// 過去分（CSV）と、replayスクリプトで流す分を、同じテーブルに入れる
+.create-merge table SensorReadings (
+    timestamp: datetime,
+    equipment_id: string,
+    status: string,
+    temperature_c: real,
+    vibration_mm_s: real,
+    current_a: real,
+    pressure_kpa: real,
+    speed_rpm: real,
+    source_timestamp: string
+)
+
+// Eventstreamから届くJSONの項目を、テーブルの列に対応づける
+.create-or-alter table SensorReadings ingestion json mapping "SensorJson"
+```
+[
+  {"column":"timestamp",        "path":"$.timestamp",        "datatype":"datetime"},
+  {"column":"equipment_id",     "path":"$.equipment_id",     "datatype":"string"},
+  {"column":"status",           "path":"$.status",           "datatype":"string"},
+  {"column":"temperature_c",    "path":"$.temperature_c",    "datatype":"real"},
+  {"column":"vibration_mm_s",   "path":"$.vibration_mm_s",   "datatype":"real"},
+  {"column":"current_a",        "path":"$.current_a",        "datatype":"real"},
+  {"column":"pressure_kpa",     "path":"$.pressure_kpa",     "datatype":"real"},
+  {"column":"speed_rpm",        "path":"$.speed_rpm",        "datatype":"real"},
+  {"column":"source_timestamp", "path":"$.source_timestamp", "datatype":"string"}
+]
+```
+
+// 稼働中（RUN）の値だけで、設備×指標ごとの日平均と日最大を作る関数（ノートブック01と同じ規則）
+//   - 温度の999.9と電流の-1.0は、計測できなかった印として除く
+//   - 日平均（v_mean）は、その日の1%点と99%点で上下を切りそろえてから平均する
+//   - 日最大（v_max）は、いちばん大きい値ではなく99%点にする（1分だけの外れた値で鳴らないようにするため）
+// percentile()は近似で求めるので、ノートブックの値と小数点以下がわずかに違うことがある
+.create-or-alter function with (docstring = "稼働中のセンサー値の日平均（上下1%を切りそろえ）と日最大（99%点）。縦持ち")
+SensorDaily() {
+    let R = SensorReadings
+        | where status == "RUN"
+        | extend day = startofday(timestamp)
+        | extend m = bag_pack("temperature_c", temperature_c, "vibration_mm_s", vibration_mm_s,
+                              "current_a", current_a, "pressure_kpa", pressure_kpa, "speed_rpm", speed_rpm)
+        | mv-expand kind = array m
+        | extend metric = tostring(m[0]), value = todouble(m[1])
+        | where isnotnull(value)
+        | where not(metric == "temperature_c" and value == 999.9) and not(metric == "current_a" and value == -1.0)
+        | project equipment_id, metric, day, value;
+    let P = R
+        | summarize p01 = percentile(value, 1), p99 = percentile(value, 99) by equipment_id, metric, day;
+    R
+    | join kind = inner P on equipment_id, metric, day
+    | summarize v_mean = avg(max_of(min_of(value, p99), p01)), v_max = take_any(p99) by equipment_id, metric, day
+}
+
+// 確かめ：設備ごとの日数（5月〜10月の過去分を入れたら、稼働日の数が並ぶ）
+SensorDaily()
+| summarize days = dcount(day), first = min(day), last = max(day) by equipment_id
+| order by equipment_id asc

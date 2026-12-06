@@ -1,0 +1,20 @@
+# 配布データは再配布しない（ノートブック00が公式の配布元から取ってくる）
+local_lakehouse/Files/raw/
+local_lakehouse/Tables/
+*.zip
+
+# 作業中の退避
+src_backup_*/
+backup_*/
+
+# 業務アプリ（app/）の依存とビルド、環境ごとの値
+app/node_modules/
+app/**/node_modules/
+app/**/dist/
+app/rayfin/.env*
+app/rayfin/.deployments.json
+app/rayfin/.temp/
+app/**/.env.local
+
+__pycache__/
+*.pyc

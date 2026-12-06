@@ -1,0 +1,120 @@
+// ============================================================
+// 04 速い故障を10分単位で見張る（01_setup.kqlを実行したあとに、1つずつ実行する）
+// ============================================================
+// 日ごとの検知（02_detect.kql）は、何日もかけて進む故障に強い一方、数時間で壊れる故障には間に合わない。
+// コンプレッサーの過熱停止（2026-08-07 14:20）は、日ごとの検知では当日まで鳴らなかった。
+// そこで、届いた1分値を10分ごとに区切って中央値をとり、ふだんの範囲から外れたら知らせる。
+//
+// 規則（tools/fast_rule_emulate.py と同じ。手元で5〜10月を流すと23回鳴り、コンプレッサーは1.2時間前。Fabric上のKQLでは23回、コンプレッサーは13:30（0.8時間前）。percentile()が近似のため）
+//   1. 稼働中（RUN）の値だけを使い、温度の999.9と電流の-1.0は除く
+//   2. 10分すべてが稼働中で、直前の30分も稼働していた区間だけを見る（立ち上がりの値で鳴らないように）
+//   3. 「ふだんの範囲」は、仕様書の正常範囲と、過去28日に出た10分中央値の最大・最小の、広いほう
+//   4. 範囲の外が2区間（20分）続いたら鳴らす
+
+// 仕様書（sensor_definitions.csv）の正常範囲を、設備ごとに並べた表
+.create-or-alter function with (docstring = "設備ごとの、仕様書の正常範囲")
+SensorSpec() {
+  datatable(equipment_id: string, metric: string, spec_lo: real, spec_hi: real) [
+    "RST-01", "temperature_c", 165.0, 235.0,
+    "RST-01", "vibration_mm_s", 0.8, 2.5,
+    "RST-01", "current_a", 6.5, 10.5,
+    "RST-01", "pressure_kpa", 1.9, 2.3,
+    "RST-01", "speed_rpm", 55.0, 61.0,
+    "RST-02", "temperature_c", 165.0, 235.0,
+    "RST-02", "vibration_mm_s", 0.8, 2.5,
+    "RST-02", "current_a", 6.5, 10.5,
+    "RST-02", "pressure_kpa", 1.9, 2.3,
+    "RST-02", "speed_rpm", 55.0, 61.0,
+    "GRD-01", "temperature_c", 30.0, 60.0,
+    "GRD-01", "vibration_mm_s", 1.0, 2.8,
+    "GRD-01", "current_a", 25.0, 40.0,
+    "GRD-01", "speed_rpm", 1440.0, 1490.0,
+    "PKG-01", "temperature_c", 158.0, 172.0,
+    "PKG-01", "vibration_mm_s", 0.8, 3.0,
+    "PKG-01", "current_a", 3.5, 8.0,
+    "PKG-01", "pressure_kpa", 520.0, 650.0,
+    "PKG-01", "speed_rpm", 30.0, 70.0,
+    "PKG-02", "temperature_c", 158.0, 172.0,
+    "PKG-02", "vibration_mm_s", 0.8, 3.0,
+    "PKG-02", "current_a", 3.5, 8.0,
+    "PKG-02", "pressure_kpa", 520.0, 650.0,
+    "PKG-02", "speed_rpm", 30.0, 70.0,
+    "OVN-01", "temperature_c", 178.0, 195.0,
+    "OVN-01", "vibration_mm_s", 0.4, 2.0,
+    "OVN-01", "current_a", 3.0, 6.0,
+    "OVN-01", "pressure_kpa", 2.1, 2.6,
+    "OVN-01", "speed_rpm", 9.0, 11.0,
+    "CMP-01", "temperature_c", 70.0, 98.0,
+    "CMP-01", "vibration_mm_s", 1.2, 3.5,
+    "CMP-01", "current_a", 30.0, 95.0,
+    "CMP-01", "pressure_kpa", 650.0, 750.0,
+    "CMP-01", "speed_rpm", 2940.0, 2985.0,
+    "CHL-01", "temperature_c", 6.5, 8.0,
+    "CHL-01", "vibration_mm_s", 1.0, 3.0,
+    "CHL-01", "current_a", 25.0, 75.0,
+    "CHL-01", "pressure_kpa", 1250.0, 2200.0
+  ]
+}
+
+// 10分ごとの中央値（縦持ち）。区間の10分すべてと、直前30分が稼働中のものだけ
+.create-or-alter function with (docstring = "稼働中の10分中央値。立ち上がりの30分は除く")
+Sensor10m(since: datetime) {
+  let R = SensorReadings
+    | where timestamp >= since - 40m
+    | summarize arg_max(ingestion_time(), *) by equipment_id, timestamp   // 同じ時刻の重複を1行に
+    | extend bin10 = bin(timestamp, 10m);
+  let Full = R
+    | summarize nrun = countif(status == "RUN") by equipment_id, bin10
+    | order by equipment_id asc, bin10 asc
+    | extend ok = nrun == 10 and prev(nrun, 1) == 10 and prev(nrun, 2) == 10 and prev(nrun, 3) == 10
+                  and prev(equipment_id, 3) == equipment_id and prev(bin10, 3) == bin10 - 30m
+    | where ok
+    | project equipment_id, bin10;
+  R
+  | where status == "RUN"
+  | extend m = bag_pack("temperature_c", temperature_c, "vibration_mm_s", vibration_mm_s,
+                        "current_a", current_a, "pressure_kpa", pressure_kpa, "speed_rpm", speed_rpm)
+  | mv-expand kind = array m
+  | extend metric = tostring(m[0]), value = todouble(m[1])
+  | where isnotnull(value)
+  | where not(metric == "temperature_c" and value == 999.9) and not(metric == "current_a" and value == -1.0)
+  | join kind = inner Full on equipment_id, bin10
+  | summarize v = percentile(value, 50) by equipment_id, metric, bin10
+  | where bin10 >= since
+}
+
+// 速い故障の警報。t_fromからt_toまでに鳴った区間を返す（from・toはKQLの予約語なので使えない）
+// 過去のデータを流して試すことが多いので、基準の時刻は now() ではなく引数で渡す
+.create-or-alter function with (docstring = "10分中央値が、ふだんの範囲から20分続けて外れた時刻")
+FastAlarms(t_from: datetime, t_to: datetime) {
+  let since = startofday(t_from) - 28d;
+  let M = Sensor10m(since);
+  // 日ごとの10分中央値の最大・最小 → 過去28日（当日を含まない）の最大・最小
+  let Range = M
+    | summarize dmax = max(v), dmin = min(v) by equipment_id, metric, day = startofday(bin10)
+    | join kind = inner (M | distinct equipment_id, metric, day = startofday(bin10) | project equipment_id, metric, d = day) on equipment_id, metric
+    | where day < d and day >= d - 28d
+    | summarize hist_hi = max(dmax), hist_lo = min(dmin), ndays = dcount(day) by equipment_id, metric, day = d
+    | where ndays >= 7;
+  M
+  | extend day = startofday(bin10)
+  | join kind = inner Range on equipment_id, metric, day
+  | join kind = inner SensorSpec() on equipment_id, metric
+  | extend upper = max_of(spec_hi, hist_hi), lower = min_of(spec_lo, hist_lo)
+  | extend outside = v > upper or v < lower
+  | order by equipment_id asc, metric asc, bin10 asc
+  | extend fired = outside and prev(outside) and prev(equipment_id) == equipment_id and prev(metric) == metric
+                   and prev(bin10) == bin10 - 10m
+  | where fired and bin10 + 10m >= t_from and bin10 + 10m <= t_to
+  | project alarm_at = bin10 + 10m, equipment_id, metric, value = round(v, 1), upper = round(upper, 1), lower = round(lower, 1)
+}
+
+// 確かめ：過去分（5〜10月）をすべて入れたあとに、全期間で数える（6時間以内の続きもそのまま並ぶ）
+FastAlarms(datetime(2026-05-01), datetime(2026-11-01))
+| summarize first_alarm = min(alarm_at), n = count() by equipment_id, metric, day = startofday(alarm_at)
+| order by first_alarm asc
+
+// Activatorに渡すクエリ：届いたデータの最新時刻から1時間以内に鳴ったもの
+let latest = toscalar(SensorReadings | summarize max(timestamp));
+FastAlarms(latest - 1h, latest)
+| summarize alarm_at = min(alarm_at), value = take_any(value), upper = take_any(upper), lower = take_any(lower) by equipment_id, metric

@@ -1,0 +1,33 @@
+// ============================================================
+// 03組み込みの異常検知関数と見比べる
+// series_decompose_anomaliesは、渡した系列全体から「平常の形」を学んでから外れ値を探す。
+// 後から全期間を渡すと、その日より後の値も平常の形に混ざる。
+// 「その日までのデータしかない」状態で同じ日が鳴るかは、cutoffを変えて確かめる。
+// SensorDaily()は、計測できなかった印の値（999.9、-1.0）を除き、上下1%を切りそろえた日平均を返す（01_setup.kql）。
+// ============================================================
+
+// 確かめ1：全期間（5月〜10月）を渡したとき、どの日に印が付くか
+let eq = "RST-02";
+let met = "temperature_c";
+SensorDaily()
+| where equipment_id == eq and metric == met
+| make-series v = avg(v_mean) default = real(null) on day from datetime(2026-05-01) to datetime(2026-11-01) step 1d
+| extend v = series_fill_linear(v)
+| extend (flag, score, baseline) = series_decompose_anomalies(v, 1.5, -1, "linefit")
+| mv-expand day to typeof(datetime), v to typeof(real), flag to typeof(int), score to typeof(real), baseline to typeof(real)
+| where day between (datetime(2026-06-20) .. datetime(2026-07-25))
+| project day, v = round(v, 2), baseline = round(baseline, 2), flag, score = round(score, 1)
+
+// 確かめ2：cutoffの日までのデータだけを渡したとき、cutoffの日に印が付くか
+//   cutoffを2026-07-08、07-09、07-10 … と変えて、何日目に初めてflagが1になるかを見る
+let eq = "RST-02";
+let met = "temperature_c";
+let cutoff = datetime(2026-07-08);
+SensorDaily()
+| where equipment_id == eq and metric == met and day <= cutoff
+| make-series v = avg(v_mean) default = real(null) on day from datetime(2026-05-01) to cutoff + 1d step 1d
+| extend v = series_fill_linear(v)
+| extend (flag, score, baseline) = series_decompose_anomalies(v, 1.5, -1, "linefit")
+| mv-expand day to typeof(datetime), v to typeof(real), flag to typeof(int), score to typeof(real), baseline to typeof(real)
+| where day == cutoff
+| project cutoff = day, v = round(v, 2), baseline = round(baseline, 2), flag, score = round(score, 1)
