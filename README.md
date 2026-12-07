@@ -15,6 +15,7 @@
 | 06_金額にする | 何日早く気づき、いくら防げたかを出す。要確認だけを点検する場合と、センサーの警報をすべて点検する場合を、空振りの点検コストまで入れて比べる | `cost`、`alarm_load`、`cost_summary` |
 | 07_判定を検知に返す | 業務アプリで付けた判定から、系列ごとの閾値を作る（毎朝のパイプラインで01の次に動き、02がこの閾値を使う）。閾値が変わるのは判定した日より後の日だけ | `series_thresholds` |
 | 08_判定を当時に付けていたら | 過去を再生し、判定を当時に付けていたら警報がどう変わったかを確かめる（パイプラインには入れない） | `judgment_replay`、`judgment_replay_all` |
+| 09_レポート用の集計 | Power BIのレポート「仕分けの結果」に出す数字を小さなテーブルにまとめる（パイプラインには入れない） | `report_funnel`、`report_domain`、`report_lead`、`report_cost` |
 
 `kql/`には、Eventhouseでセンサーを見るためのKQLがあります。
 
@@ -23,7 +24,7 @@
 | 01_setup.kql | テーブル、JSONの対応づけ、日次の集計の関数 |
 | 02_detect.kql | 日次の点数（ノートブック02と同じ物差し） |
 | 03_decompose_compare.kql | 組み込みの`series_decompose_anomalies`との見比べ |
-| 04_fast_rule.kql | 10分ごとの見張り。数時間で壊れる故障のため（手元で確かめるときは`tools/fast_rule_emulate.py`）。試した結果、設備の警報より早く鳴らなかったので、常時の仕組み（Eventstream、Activator）にはしていません |
+| 04_fast_rule.kql | 10分ごとの見張り。数時間で壊れる故障のため（手元で確かめるときは`tools/fast_rule_emulate.py`。`--nearest-rank`を付けると中央値をKQLの`percentile()`と同じ出し方にし、Fabricと同じ結果になります）。試した結果、設備の警報より8分早いだけだったので、常時の仕組み（Eventstream、Activator）にはしていません |
 
 過去のセンサー値は、KQLデータベースで`.ingest into table SensorReadings (h'abfss://<ワークスペース>@onelake.dfs.fabric.microsoft.com/<レイクハウス>/Files/raw/contoso-coffee-dummy-data/data/02_manufacturing_iot/sensor_readings/sensor_readings_2026-05.csv;impersonate') with (format='csv', ignoreFirstRecord=true)`のように、月ごとに入れます。
 
@@ -54,7 +55,7 @@
 
 ```
 python tools/build_ipynb.py              # src/からnotebooks/を作る
-python -P tools/run_local.py [ZIPのパス]  # local_lakehouse/を使って00〜08を順に実行
+python -P tools/run_local.py [ZIPのパス]  # local_lakehouse/を使って00〜09を順に実行
 python -P tools/run_local.py "" 07 02 03 05 06  # 判定を返したあとの朝を再現する
 ```
 

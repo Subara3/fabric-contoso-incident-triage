@@ -11,7 +11,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-D = Path(sys.argv[1] if len(sys.argv) > 1 else "../data_raw/contoso-coffee-dummy-data/data") / "02_manufacturing_iot"
+# --nearest-rank を付けると、10分の中央値を KQL の percentile(x, 50) と同じ出し方にする。
+# pandas の median() は、値が偶数個のとき真ん中の2つの平均を返す。KQL の percentile() は平均をとらず、実際にある値（小さいほう）を返す。
+# 上限すれすれの区間ではこの差で判定が変わり、コンプレッサーの警報は 13:10（median）と 13:30（--nearest-rank、Fabric と同じ）に分かれる。
+NEAREST = "--nearest-rank" in sys.argv
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+D = Path(ARGS[0] if ARGS else "../data_raw/contoso-coffee-dummy-data/data") / "02_manufacturing_iot"
 COLS = ["temperature_c", "vibration_mm_s", "current_a", "pressure_kpa", "speed_rpm"]
 FAILS = {"GRD-01": "2026-06-18 10:42", "RST-02": "2026-07-21 15:30", "CMP-01": "2026-08-07 14:20",
          "PKG-01": "2026-09-24 14:10", "CHL-01": "2026-09-28 07:40", "OVN-01": "2026-10-05 08:12"}
@@ -33,7 +38,7 @@ for (dev, ty), g in df.groupby(["equipment_id", "equipment_type"]):
             continue
         lo, hi = r.normal_min.iloc[0], r.normal_max.iloc[0]
         v = g[c].where((g.status == "RUN") & ~g[c].isin([999.9, -1.0]))
-        m = v.groupby(b).median().where(full)
+        m = (v.groupby(b).quantile(0.5, interpolation="lower") if NEAREST else v.groupby(b).median()).where(full)
         d = m.groupby(m.index.floor("D")).agg(["min", "max"])
         hi2 = np.maximum(hi, d["max"].rolling(28, min_periods=7).max().shift(1))
         lo2 = np.minimum(lo, d["min"].rolling(28, min_periods=7).min().shift(1))

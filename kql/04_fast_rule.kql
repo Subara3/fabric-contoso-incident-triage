@@ -5,7 +5,7 @@
 // コンプレッサーの過熱停止（2026-08-07 14:20）は、日ごとの検知では当日まで鳴らなかった。
 // そこで、届いた1分値を10分ごとに区切って中央値をとり、ふだんの範囲から外れたら知らせる。
 //
-// 規則（tools/fast_rule_emulate.py と同じ。手元で5〜10月を流すと23回鳴り、コンプレッサーは1.2時間前。Fabric上のKQLでは23回、コンプレッサーは13:30（0.8時間前）。percentile()が近似のため）
+// 規則（tools/fast_rule_emulate.py と同じ。手元で5〜10月を流すと23回鳴り、コンプレッサーは13:10（1.2時間前）。Fabric上のKQLでは23回、コンプレッサーは13:30（0.8時間前）。13:00の区間の10個の値は5番目が98.0、6番目が98.2で、pandasのmedian()は98.1（上限98を超える）、percentile()は5番目の値を返すので98.0（超えない）になる。Fabricで値を見て確認済み。手元で --nearest-rank を付けると Fabric と同じ13:30になる）
 //   1. 稼働中（RUN）の値だけを使い、温度の999.9と電流の-1.0は除く
 //   2. 10分すべてが稼働中で、直前の30分も稼働していた区間だけを見る（立ち上がりの値で鳴らないように）
 //   3. 「ふだんの範囲」は、仕様書の正常範囲と、過去28日に出た10分中央値の最大・最小の、広いほう
@@ -113,6 +113,15 @@ FastAlarms(t_from: datetime, t_to: datetime) {
 FastAlarms(datetime(2026-05-01), datetime(2026-11-01))
 | summarize first_alarm = min(alarm_at), n = count() by equipment_id, metric, day = startofday(alarm_at)
 | order by first_alarm asc
+
+// 確かめ：記事の「23回」と同じ数え方。FastAlarmsは範囲から外れているあいだ10分ごとに1行返す（5〜10月で296行）。
+// 前の行から6時間以内に続く行を同じ1回と数えると、設備と項目ごとの合計が23回になる（tools/fast_rule_emulate.py と同じ数え方）
+FastAlarms(datetime(2026-05-01), datetime(2026-11-01))
+| order by equipment_id asc, metric asc, alarm_at asc
+| extend isnew = prev(equipment_id) != equipment_id or prev(metric) != metric or alarm_at - prev(alarm_at) > 6h
+| where isnew
+| summarize alarms = count(), first_alarm = min(alarm_at), last_alarm = max(alarm_at) by equipment_id, metric
+| order by equipment_id asc, metric asc
 
 // Activatorに渡すクエリ：届いたデータの最新時刻から1時間以内に鳴ったもの
 let latest = toscalar(SensorReadings | summarize max(timestamp));
