@@ -18,3 +18,6 @@ app/**/.env.local
 
 __pycache__/
 *.pyc
+
+# 知らせる先のWebhookのアドレス（鍵と同じ扱い）
+local_lakehouse/Files/config/

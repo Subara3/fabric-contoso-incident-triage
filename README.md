@@ -16,6 +16,7 @@
 | 07_判定を検知に返す | 業務アプリで付けた判定から、系列ごとの閾値を作る（毎朝のパイプラインで01の次に動き、02がこの閾値を使う）。閾値が変わるのは判定した日より後の日だけ | `series_thresholds` |
 | 08_判定を当時に付けていたら | 過去を再生し、判定を当時に付けていたら警報がどう変わったかを確かめる（パイプラインには入れない） | `judgment_replay`、`judgment_replay_all` |
 | 09_レポート用の集計 | Power BIのレポート「仕分けの結果」に出す数字を小さなテーブルにまとめる（パイプラインには入れない） | `report_funnel`、`report_domain`、`report_lead`、`report_cost` |
+| 10_要確認を知らせる | 新しく要確認に出た事件を、Webhook（Discordなど）でチャットに知らせる。アドレスは`Files/config/notify_webhook.txt`に1行で置く（リポジトリには入れない）。ファイルが無ければ文面を表示するだけ | `notified` |
 
 `kql/`には、Eventhouseでセンサーを見るためのKQLがあります。
 
@@ -57,7 +58,7 @@
 
 ```
 python tools/build_ipynb.py              # src/からnotebooks/を作る
-python -P tools/run_local.py [ZIPのパス]  # local_lakehouse/を使って00〜09を順に実行
+python -P tools/run_local.py [ZIPのパス]  # local_lakehouse/を使って00〜10を順に実行
 python -P tools/run_local.py "" 07 02 03 05 06  # 判定を返したあとの朝を再現する
 ```
 
