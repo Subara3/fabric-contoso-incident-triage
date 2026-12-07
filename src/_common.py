@@ -95,7 +95,7 @@ WARMUP_DAYS, WARMUP_TH = 28, 8
 
 def make_episodes(scores, th, per_series=None):
     """日ごとの点数から、点数が閾値以上の日を「異常の区間」にまとめる（3日以内の隙間はつなぐ）。
-    - 点数が付き始めてからWARMUP_DAYS日のあいだは、閾値をWARMUP_TH以上にする。物差しを作る過去の値がまだ少なく、弱い変化でも点数が出やすいため
+    - 点数が付き始めてからWARMUP_DAYS日のあいだは、閾値をWARMUP_TH以上にする。比べる相手を作る過去の値がまだ少なく、弱い変化でも点数が出やすいため
     - per_seriesに（series, threshold, from_date）の表を渡すと、その系列はfrom_date以降だけ閾値を変える"""
     sc = scores[scores.s.notna()].sort_values(["series", "date"])
     n = sc.groupby("series").cumcount()  # 点数が付き始めてから何日目か（0から）

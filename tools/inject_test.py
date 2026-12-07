@@ -1,4 +1,4 @@
-"""人工の異常を系列のランダムな日に埋め込み、点数5以上で拾えるかを600回試す（記事6章）。
+"""人工の異常を系列のランダムな日に埋め込み、点数5以上で拾えるかを600回試す。
 使い方: run_local.py で 01 まで動かしたあと、handson/ で python tools/inject_test.py
 """
 import sys, numpy as np, pandas as pd

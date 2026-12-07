@@ -1,7 +1,6 @@
-"""見逃した故障（包装機1号機のシール不良）の原因を調べる。
-点数の付け方を2か所だけ変えた版でセンサーの系列に点数を付け直し、警報がどう変わるかを比べる。
-最後に、号機どうしの差を7日平均にしない版で02と05を動かし直し、要確認まで届くかを見る。
-毎朝のパイプラインのルールもテーブルも変えない（答えを見たあとの直しなので、成績表には入れない）。
+"""包装機1号機のシール不良を見逃していた原因と、直した効果を確かめる。
+前のルール（号機どうしの差も7日の平均にしていた）、いまのルール、いまのルールで揺れの下限を0.1%に下げた場合で
+センサーの系列に点数を付け直し、警報がどう変わるかを比べる。レイクハウスのテーブルは変えない。
 使い方: run_local.py で 01 まで動かしたあと、handson/ で python tools/missed_failure_check.py
 """
 import contextlib, io, os, shutil, tempfile
@@ -10,8 +9,10 @@ import numpy as np, pandas as pd
 os.environ.setdefault("HANDSON_BASE", "local_lakehouse")
 exec(open("src/_common.py", encoding="utf-8").read())
 src = open("src/02_異常を見つける.py", encoding="utf-8").read()
-SCORE = "COUNT_PREFIX = ('inq', 'resign', 'cancel', 'app_error')\n" + "def score" + src.split("def score")[1].split("parts = []")[0]
-PEER_AS_SENSOR = ('is_sensor = name.startswith("sensor")', 'is_sensor = name.startswith(("sensor", "peer"))')
+SCORE = ("import re\nEQUIP_PEER = re.compile(r'peer:[A-Z]{3}-\\d{2}-[A-Z]{3}-\\d{2}:')\n"
+         "COUNT_PREFIX = ('inq', 'resign', 'cancel', 'app_error')\n" + "def score" + src.split("def score")[1].split("parts = []")[0])
+# 前のルールに戻す置き換え（号機どうしの差もセンサー以外と同じく7日の平均にする）
+PEER_AS_SENSOR = ('is_sensor = name.startswith("sensor") or EQUIP_PEER.match(name) is not None', 'is_sensor = name.startswith("sensor")')
 FLOOR = ('rel = 0.003 if', 'rel = 0.001 if')
 for old, _ in (PEER_AS_SENSOR, FLOOR):
     assert SCORE.count(old) == 1, old  # 02を書き換えたら、ここも合わせる
@@ -45,8 +46,8 @@ def lead(alarms, eq):
 
 
 rows, kept = [], {}
-for label, changes in [("いまのルール", []), ("号機どうしの差を7日平均にしない", [PEER_AS_SENSOR]),
-                       ("揺れの下限を0.3%から0.1%にする", [FLOOR]), ("両方", [PEER_AS_SENSOR, FLOOR])]:
+for label, changes in [("前のルール（号機どうしの差も7日平均）", [PEER_AS_SENSOR]), ("いまのルール", []),
+                       ("いまのルールで揺れの下限を0.3%から0.1%にする", [FLOOR])]:
     scores, alarms = run(*changes)
     kept[label] = scores
     rows.append({"点数の付け方": label, "センサーの警報": len(alarms), "当たり": int(alarms.hit.sum()), "空振り": int((~alarms.hit).sum()),
@@ -61,14 +62,14 @@ print(f"8月までの28稼働日：中央値{before.median():.2f}℃、日ごと
 print(f"9月：中央値との差は{(sep - before.median()).min():.2f}〜{(sep - before.median()).max():.2f}℃（揺れの{abs((sep - before.median()).max()) / noise:.0f}〜{abs((sep - before.median()).min()) / noise:.0f}倍）")
 print(f"点数を割る揺れの下限：中央値の0.3%＝{before.median() * 0.003:.2f}℃")
 
-print("\n2号機との差（peer:PKG-01-PKG-02:temperature_c）の点数。左がいまのルール、右が7日平均にしない場合")
+print("\n2号機との差（peer:PKG-01-PKG-02:temperature_c）の点数。前のルールと、いまのルール")
 name = "peer:PKG-01-PKG-02:temperature_c"
-a, b = [kept[k][kept[k].series == name].set_index("date").s for k in ("いまのルール", "号機どうしの差を7日平均にしない")]
+a, b = [kept[k][kept[k].series == name].set_index("date").s for k in ("前のルール（号機どうしの差も7日平均）", "いまのルール")]
 v = sd[sd.series == name].set_index("date").value
-print(pd.DataFrame({"差(℃)": v, "いま": a, "ならさない": b})["2026-08-31":"2026-09-24"].dropna(subset=["差(℃)"]).round(2).to_string())
+print(pd.DataFrame({"差(℃)": v, "前": a, "いま": b})["2026-08-31":"2026-09-24"].dropna(subset=["差(℃)"]).round(2).to_string())
 
-print("\nセンサーの警報の中身（設備ごと）。左がいまのルール、右が7日平均にしない場合")
-for k in ("いまのルール", "号機どうしの差を7日平均にしない"):
+print("\nセンサーの警報の中身（設備ごと）。前のルールと、いまのルール")
+for k in ("前のルール（号機どうしの差も7日平均）", "いまのルール"):
     al = sensor_alarms(make_episodes(kept[k], 5), fails[["equipment_id", "day"]])
     print(k); print(al.sort_values("start").to_string(index=False))
 
@@ -90,12 +91,12 @@ def replay(change):
     return out
 
 
-print("\n号機どうしの差を7日平均にしない版で、事件のまとめまで動かし直す（数分かかります）")
+print("\n前のルールで、事件のまとめまで動かし直す（数分かかります）")
 now = load_table("incidents")
 ep, rc, inc, mem = replay(PEER_AS_SENSOR)
 print(f"警報{len(ep) + len(rc)}件、事件{len(inc)}件、証拠が2種類以上{int(inc.corroborated.sum())}件、一度でも要確認に出た事件{int(inc.first_review.notna().sum())}件"
       f"（いまのルールでは{int(now.first_review.notna().sum())}件）")
 cols = ["incident_id", "first_review", "review_end", "domains", "records", "anomalies"]
 ever, ever_now = inc[inc.first_review.notna()], now[now.first_review.notna()]
-print("新しく要確認に出る事件"); print(ever[~ever.incident_id.isin(ever_now.incident_id)][cols].to_string(index=False))
-print("要確認に出なくなる事件"); print(ever_now[~ever_now.incident_id.isin(ever.incident_id)][cols].to_string(index=False))
+print("前のルールでだけ要確認に出る事件"); print(ever[~ever.incident_id.isin(ever_now.incident_id)][cols].to_string(index=False))
+print("いまのルールでだけ要確認に出る事件"); print(ever_now[~ever_now.incident_id.isin(ever.incident_id)][cols].to_string(index=False))
