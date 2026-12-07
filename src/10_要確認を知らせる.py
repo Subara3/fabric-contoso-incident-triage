@@ -7,7 +7,7 @@
 # - 知らせる先は、Webhookのアドレスを1行書いたファイル（`Files/config/notify_webhook.txt`）で決めます。ファイルが無ければ、文面を表示するだけで送りません
 #
 # Webhookのアドレスは、知っている人なら誰でも投稿できる鍵のようなものです。ノートブックやリポジトリには書かず、レイクハウスのファイルに置きます。
-# ここではDiscordのWebhookで試しました。TeamsやSlackのWebhookでも、同じファイルにアドレスを書けば届きます（本文を入れる項目の名前だけが違います）。
+# ここではDiscordのWebhookで試しました。TeamsやSlackのWebhookは試していません。アドレスにdiscordが入っていないときは、本文を`text`という項目で送ります（Slackの形）。
 #
 # `AS_OF`に日付を入れると、その日のデータで新しく要確認に出た事件を知らせます。配布データは2026年10月で終わっていて新しい事件は出ないので、動きを確かめるときに使います。
 
@@ -51,7 +51,7 @@ print(text if len(new) else "新しく要確認に出た事件はありません
 hook = FILES / "config" / "notify_webhook.txt"
 if len(new) and hook.exists():
     url = hook.read_text(encoding="utf-8").strip()
-    key = "content" if "discord" in url else "text"  # Discordはcontent、TeamsやSlackはtext
+    key = "content" if "discord" in url else "text"  # Discordはcontent、Slackはtext
     req = urllib.request.Request(url, data=json.dumps({key: text}).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "User-Agent": "contoso-incident-triage"})
     with urllib.request.urlopen(req, timeout=30) as res:
